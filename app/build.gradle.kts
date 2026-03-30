@@ -3,15 +3,15 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 android {
-    namespace = "com.rekluzpong"
+    namespace = "com.reknoid"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.rekluzpong"
+        applicationId = "com.reknoid"
         minSdk = 26
         targetSdk = 36
         versionCode = 26032601
-        versionName = "1.0.0"
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

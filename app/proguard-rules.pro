@@ -1,1 +1,1 @@
--keep class com.rekluzpong.** { *; }
+-keep class com.reknoid.** { *; }

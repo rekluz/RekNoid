@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "rekluzpong DX"
+rootProject.name = "reknoid"
 include(":app")

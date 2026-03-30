@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.rekluzpong" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.reknoid" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:statusBarColor">#050510</item>
         <item name="android:navigationBarColor">#050510</item>
