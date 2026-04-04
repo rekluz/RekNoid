@@ -10,8 +10,8 @@ android {
         applicationId = "com.reknoid"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26032601
-        versionName = "1.0.1"
+        versionCode = 26030401
+        versionName = "1.0.2git "
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
