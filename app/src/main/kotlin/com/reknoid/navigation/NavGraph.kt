@@ -1,10 +1,13 @@
 package com.reknoid.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.reknoid.data.ScoreRepository
+import com.reknoid.game.SoundManager
 import com.reknoid.ui.game.GameScreen
 import com.reknoid.ui.menu.MenuScreen
 import com.reknoid.ui.scores.ScoresScreen
@@ -20,6 +23,9 @@ fun reknoidNavGraph(
     navController: NavHostController,
     scoreRepository: ScoreRepository
 ) {
+    val context = LocalContext.current
+    val soundManager = remember { SoundManager(context) }
+
     NavHost(
         navController = navController,
         startDestination = Destinations.MENU
@@ -32,6 +38,7 @@ fun reknoidNavGraph(
         }
         composable(Destinations.GAME) {
             GameScreen(
+                soundManager = soundManager,
                 scoreRepository = scoreRepository,
                 onBack   = { navController.popBackStack() },
                 onScores = {

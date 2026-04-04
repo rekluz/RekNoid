@@ -2,7 +2,16 @@ package com.reknoid.game
 
 import androidx.compose.ui.graphics.Color
 
-// ── Data classes ─────────────────────────────────────────────────────────────
+enum class GamePhase {
+    START, READY, PLAYING, WON, OVER
+}
+
+enum class PowerUpType {
+    WIDE_PADDLE,
+    MULTI_BALL,
+    SLOW_BALL,
+    LASER_PADDLE
+}
 
 data class Ball(
     val x: Float,
@@ -16,7 +25,8 @@ data class Paddle(
     val x: Float,
     val y: Float,
     val width: Float,
-    val height: Float
+    val height: Float,
+    val vx: Float = 0f
 )
 
 data class Egg(
@@ -25,6 +35,8 @@ data class Egg(
     val y: Float,
     val width: Float,
     val height: Float,
+    val type: BrickType,
+    var hp: Int,
     val color: Color,
     val points: Int,
     val row: Int,
@@ -37,20 +49,54 @@ data class Particle(
     val y: Float,
     val vx: Float,
     val vy: Float,
-    val life: Float,          // 0..1
+    val life: Float,
     val size: Float,
     val color: Color
 )
 
-enum class GamePhase { READY, PLAYING, OVER }
+data class PowerUpDrop(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val type: PowerUpType
+)
+
+data class Laser(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val vx: Float,
+    val vy: Float
+)
 
 data class GameState(
-    val ball: Ball,
+    val balls: List<Ball>,
     val paddle: Paddle,
     val eggs: List<Egg>,
-    val particles: List<Particle>,
+    val particles: List<Particle> = emptyList(),
+    val ballTrails: List<BallTrail> = emptyList(),
+    val powerUpDrops: List<PowerUpDrop> = emptyList(),
+    val lasers: List<Laser> = emptyList(),
+    val widePaddleTimer: Float = 0f,
+    val slowBallTimer: Float = 0f,
+    val laserPaddleTimer: Float = 0f,
+    val laserCooldownTimer: Float = 0f,
     val score: Int = 0,
+    val lives: Int = 3,
     val wave: Int = 0,
-    val phase: GamePhase = GamePhase.READY,
-    val newRecord: Boolean = false
+    val phase: GamePhase = GamePhase.START
+)
+
+data class BallTrail(
+    val x: Float,
+    val y: Float,
+    val alpha: Float
+)
+
+data class GameEvent(
+    val brickHit: Boolean = false,
+    val brickBreak: Boolean = false,
+    val paddleHit: Boolean = false,
+    val lifeLost: Boolean = false,
+    val powerUpCollect: Boolean = false
 )

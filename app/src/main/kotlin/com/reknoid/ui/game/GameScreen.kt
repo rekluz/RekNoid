@@ -1,12 +1,16 @@
 package com.reknoid.ui.game
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -14,301 +18,391 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reknoid.R
 import com.reknoid.data.ScoreRepository
 import com.reknoid.game.*
+import com.reknoid.game.GameEngine.SLOW_BALL_DURATION
+import com.reknoid.game.GameEngine.LASER_PADDLE_DURATION
+import com.reknoid.game.GameEngine.WIDE_PADDLE_DURATION
+import com.reknoid.game.SoundManager
 import com.reknoid.ui.theme.*
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+// Colors used for power-up drop capsules
+private val DropColorWidePaddle = Color(0xFF00FFAA)
+private val DropColorMultiBall  = Color(0xFFFFAA00)
+private val DropColorSlowBall   = Color(0xFF00AAFF)
+private val DropColorLaser      = Color(0xFFFF0055)
 
 @Composable
 fun GameScreen(
+    soundManager: SoundManager,
     scoreRepository: ScoreRepository,
     onBack: () -> Unit,
     onScores: () -> Unit
 ) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val density       = LocalDensity.current
+    val screenW       = with(density) { configuration.screenWidthDp.dp.toPx() }
+    val screenH       = with(density) { configuration.screenHeightDp.dp.toPx() }
 
-    // Screen dimensions are known once the composable is laid out; we store them
-    // in state and initialise the game engine after the first measurement.
-    var screenW by remember { mutableStateOf(0f) }
-    var screenH by remember { mutableStateOf(0f) }
+    var gameState  by remember { mutableStateOf<GameState?>(null) }
+    var newRecord  by remember { mutableStateOf(false) }
 
-    var gameState by remember { mutableStateOf<GameState?>(null) }
-    var newRecord by remember { mutableStateOf(false) }
-
-    // Score pop animation
     val scoreScale = remember { Animatable(1f) }
-    val coroutineScope = rememberCoroutineScope()
-    // Wave flash
-    val waveAlpha = remember { Animatable(0f) }
+    val waveAlpha  = remember { Animatable(0f) }
+    val scope      = rememberCoroutineScope()
 
-    // ── Game loop ───────────────────────────────────────────────────────────────
-    LaunchedEffect(screenW, screenH) {
-        if (screenW == 0f || screenH == 0f) return@LaunchedEffect
-        if (gameState == null) {
-            gameState = initialGameState(screenW, screenH)
-        }
-        var lastMs = System.currentTimeMillis()
+    // Initialize
+    LaunchedEffect(Unit) {
+        gameState = GameEngine.initialGameState(screenW, screenH)
+    }
 
-        while (isActive) {
-            delay(16L)
-            val now = System.currentTimeMillis()
-            val delta = (now - lastMs).coerceIn(1L, 50L).toFloat()
-            lastMs = now
+    // Game loop
+    LaunchedEffect(gameState?.phase) {
+        if (gameState?.phase == GamePhase.PLAYING) {
+            while (gameState?.phase == GamePhase.PLAYING) {
+                val start = System.currentTimeMillis()
+                delay(16)
+                val delta = (System.currentTimeMillis() - start).toFloat()
 
-            val state = gameState ?: continue
-            if (state.phase != GamePhase.PLAYING) continue
+                gameState?.let { current ->
+                    val (nextState, waveCleared, event) = GameEngine.tick(current, screenW, screenH, delta)
 
-            val (newState, waveCleared) = tick(state, screenW, screenH, delta)
+                    if (event.brickHit) soundManager.playBrickHit()
+                    if (event.brickBreak) soundManager.playBrickBreak()
+                    if (event.paddleHit) soundManager.playPaddleHit()
+                    if (event.lifeLost) soundManager.playLifeLost()
+                    if (event.powerUpCollect) soundManager.playPowerUpCollect()
 
-            if (waveCleared) {
-                // Flash "WAVE N" and advance
-                gameState = advanceWave(newState, screenW, screenH)
-                launch {
-                    waveAlpha.snapTo(1f)
-                    waveAlpha.animateTo(0f, tween(1200))
-                }
-            } else if (newState.phase == GamePhase.OVER) {
-                // Save score
-                val prev = gameState?.score ?: 0
-                val final = newState.score
-                gameState = newState
-                launch {
-                    scoreRepository.highScores.collect { scores ->
-                        newRecord = final > (scores.firstOrNull() ?: 0)
+                    if (waveCleared) {
+                        scope.launch {
+                            waveAlpha.snapTo(1f)
+                            waveAlpha.animateTo(0f, tween(1500))
+                        }
+                        gameState = GameEngine.advanceWave(nextState, screenW, screenH)
+                    } else {
+                        if (nextState.score > current.score) {
+                            scope.launch {
+                                scoreScale.animateTo(1.2f, tween(50))
+                                scoreScale.animateTo(1f, tween(100))
+                            }
+                        }
+                        gameState = nextState
                     }
                 }
-                launch {
-                    scoreRepository.saveScore(final)
-                }
-            } else {
-                val prevScore = state.score
-                gameState = newState
-                if (newState.score != prevScore) {
-                    launch {
-                        scoreScale.animateTo(1.4f, spring(stiffness = Spring.StiffnessHigh))
-                        scoreScale.animateTo(1f, spring(stiffness = Spring.StiffnessMedium))
-                    }
-                }
+            }
+        } else if (gameState?.phase == GamePhase.OVER) {
+            gameState?.let { finalState ->
+                val best = scoreRepository.getBestScore()
+                if (finalState.score > best) newRecord = true
+                scoreRepository.saveScore(finalState.score)
             }
         }
     }
 
-    // ── Layout ─────────────────────────────────────────────────────────────────
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Background)
             .pointerInput(Unit) {
                 detectDragGestures(
-                    onDragStart = { offset ->
-                        val state = gameState ?: return@detectDragGestures
-                        if (state.phase == GamePhase.READY) {
-                            gameState = state.copy(phase = GamePhase.PLAYING)
+                    onDragStart = {
+                        if (gameState?.phase == GamePhase.START || gameState?.phase == GamePhase.READY) {
+                            gameState = gameState?.copy(phase = GamePhase.PLAYING)
                         }
-                        val paddle = state.paddle
-                        val zoneTop = screenH * (1f - GameConstants.LOWER_ZONE_FRACTION)
-                        val newX = (offset.x - paddle.width / 2f)
-                            .coerceIn(GameConstants.WALL, screenW - GameConstants.WALL - paddle.width)
-                        val fingerOffset = 100f
-                        val newY = (offset.y - fingerOffset)
-                            .coerceIn(zoneTop, screenH - GameConstants.PADDLE_H - 8f)
-                        gameState = gameState?.copy(
-                            paddle = paddle.copy(x = newX, y = newY)
-                        )
                     },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        val state = gameState ?: return@detectDragGestures
-                        if (state.phase != GamePhase.PLAYING) return@detectDragGestures
-                        val paddle = state.paddle
-                        val zoneTop = screenH * (1f - GameConstants.LOWER_ZONE_FRACTION)
-                        val newX = (change.position.x - paddle.width / 2f)
-                            .coerceIn(GameConstants.WALL, screenW - GameConstants.WALL - paddle.width)
-                        val fingerOffset =180f
-                        val newY = (change.position.y - fingerOffset)
-                            .coerceIn(zoneTop, screenH - GameConstants.PADDLE_H - 8f)
-                        gameState = state.copy(paddle = paddle.copy(x = newX, y = newY))
+                    onDrag = { _, dragAmount ->
+                        gameState?.let { state ->
+                            val newX = (state.paddle.x + dragAmount.x)
+                                .coerceIn(GameEngine.GameConstants.WALL, screenW - GameEngine.GameConstants.WALL - state.paddle.width)
+                            gameState = state.copy(paddle = state.paddle.copy(x = newX, vx = dragAmount.x))
+                        }
+                    },
+                    onDragEnd = {
+                        gameState = gameState?.copy(paddle = gameState!!.paddle.copy(vx = 0f))
                     }
                 )
+            }
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    if (gameState?.phase == GamePhase.START || gameState?.phase == GamePhase.READY) {
+                        gameState = gameState?.copy(phase = GamePhase.PLAYING)
+                    }
+                }
             }
     ) {
-        // Main Canvas – draws everything
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coordinates ->
-                    if (screenW == 0f) {
-                        screenW = coordinates.size.width.toFloat()
-                        screenH = coordinates.size.height.toFloat()
+        // 1. Background
+        Image(
+            painter      = painterResource(id = R.drawable.back6),
+            contentDescription = null,
+            modifier     = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+
+        // 2. Game canvas
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            gameState?.let { state ->
+
+                // Border
+                drawRect(
+                    color = Primary.copy(alpha = 0.5f),
+                    style = Stroke(GameEngine.GameConstants.WALL * 2)
+                )
+
+                // Eggs — color shifts darker as hp drops
+                state.eggs.filter { it.active }.forEach { egg ->
+                    val hpRatio = if (egg.type == BrickType.INDESTRUCTIBLE) 1f
+                    else (egg.hp.toFloat() / GameEngine.maxHpFor(egg.type)).coerceIn(0f, 1f)
+                    drawRoundRect(
+                        color       = egg.color.copy(alpha = 0.35f + 0.65f * hpRatio),
+                        topLeft     = Offset(egg.x, egg.y),
+                        size        = Size(egg.width, egg.height),
+                        cornerRadius = CornerRadius(3f)
+                    )
+                    // Dark damage overlay
+                    if (hpRatio < 1f) {
+                        drawRoundRect(
+                            color        = Color.Black.copy(alpha = (1f - hpRatio) * 0.45f),
+                            topLeft      = Offset(egg.x, egg.y),
+                            size         = Size(egg.width, egg.height),
+                            cornerRadius = CornerRadius(3f)
+                        )
+                    }
+                    // Indestructible hatching hint
+                    if (egg.type == BrickType.INDESTRUCTIBLE) {
+                        drawRoundRect(
+                            color        = Color.White.copy(alpha = 0.12f),
+                            topLeft      = Offset(egg.x, egg.y),
+                            size         = Size(egg.width, egg.height),
+                            cornerRadius = CornerRadius(3f),
+                            style        = Stroke(1.5f)
+                        )
                     }
                 }
-        ) {
-            val state = gameState ?: return@Canvas
-            drawGame(state, screenW, screenH, density.density)
+
+                // Power-up drops
+                state.powerUpDrops.forEach { drop ->
+                    val dropColor = when (drop.type) {
+                        PowerUpType.WIDE_PADDLE -> DropColorWidePaddle
+                        PowerUpType.MULTI_BALL  -> DropColorMultiBall
+                        PowerUpType.SLOW_BALL   -> DropColorSlowBall
+                        PowerUpType.LASER_PADDLE -> DropColorLaser
+                    }
+                    drawRoundRect(
+                        color        = dropColor,
+                        topLeft      = Offset(drop.x - 12f, drop.y - 7f),
+                        size         = Size(24f, 14f),
+                        cornerRadius = CornerRadius(5f)
+                    )
+                    drawRoundRect(
+                        color        = Color.White.copy(alpha = 0.4f),
+                        topLeft      = Offset(drop.x - 12f, drop.y - 7f),
+                        size         = Size(24f, 14f),
+                        cornerRadius = CornerRadius(5f),
+                        style        = Stroke(1.5f)
+                    )
+                }
+
+                // Lasers
+                state.lasers.forEach { laser ->
+                    drawRoundRect(
+                        color        = DropColorLaser,
+                        topLeft      = Offset(laser.x - 2f, laser.y),
+                        size         = Size(4f, 16f),
+                        cornerRadius = CornerRadius(2f)
+                    )
+                }
+
+                // Paddle — glow when wide paddle is active
+                val paddleGlow = if (state.widePaddleTimer > 0f) DropColorWidePaddle else PaddleColor
+                drawRoundRect(
+                    color        = paddleGlow,
+                    topLeft      = Offset(state.paddle.x, state.paddle.y),
+                    size         = Size(state.paddle.width, state.paddle.height),
+                    cornerRadius = CornerRadius(4f)
+                )
+
+                // Balls
+                state.balls.forEach { ball ->
+                    drawCircle(
+                        color  = Primary,
+                        radius = ball.radius,
+                        center = Offset(ball.x, ball.y)
+                    )
+                }
+
+                // Ball trails (rendered before ball for layering)
+                state.ballTrails.forEach { trail ->
+                    drawCircle(
+                        color  = Primary.copy(alpha = trail.alpha * 0.5f),
+                        radius = GameEngine.GameConstants.BALL_RADIUS * 0.7f,
+                        center = Offset(trail.x, trail.y)
+                    )
+                }
+
+                // Particles
+                state.particles.forEach { p ->
+                    drawCircle(
+                        color  = p.color.copy(alpha = p.life),
+                        radius = p.size,
+                        center = Offset(p.x, p.y)
+                    )
+                }
+            }
         }
 
-        // ── HUD ─────────────────────────────────────────────────────────────────
+        // 3. HUD & overlays
         gameState?.let { state ->
             if (state.phase != GamePhase.OVER) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("WAVE", fontSize = 9.sp, color = TextDim, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
-                        Text("${state.wave + 1}", fontSize = 20.sp, color = Primary, fontWeight = FontWeight.Bold)
-                    }
-                    Text(
-                        text = "${state.score}",
-                        fontSize = 36.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                        modifier = Modifier.graphicsLayer { scaleX = scoreScale.value; scaleY = scoreScale.value }
-                    )
-                    // Back
-                    TextButton(onClick = onBack) {
-                        Text("✕", color = TextSecondary, fontSize = 18.sp)
-                    }
-                }
+                HUD(state, scoreScale.value)
             }
 
-            // Ready prompt
-            if (state.phase == GamePhase.READY) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 120.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("TOUCH TO LAUNCH", fontSize = 11.sp, color = TextSecondary, letterSpacing = 4.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            // Wave flash overlay
             if (waveAlpha.value > 0f) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "WAVE ${state.wave + 1}",
-                        fontSize = 40.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Accent.copy(alpha = waveAlpha.value),
-                        letterSpacing = 8.sp
-                    )
-                }
+                WaveOverlay(state.wave + 1, waveAlpha.value)
             }
 
-            // Game Over overlay
+            if (state.phase == GamePhase.READY || state.phase == GamePhase.START) {
+                LaunchPrompt(state.lives, state.phase)
+            }
+
             if (state.phase == GamePhase.OVER) {
                 GameOverOverlay(
-                    score     = state.score,
-                    wave      = state.wave + 1,
+                    score    = state.score,
+                    wave     = state.wave + 1,
                     newRecord = newRecord,
-                    onReplay  = {
-                        gameState = initialGameState(screenW, screenH)
+                    onReplay = {
+                        gameState = GameEngine.initialGameState(screenW, screenH)
                         newRecord = false
                     },
-                    onScores  = onScores,
-                    onMenu    = onBack
+                    onScores = onScores,
+                    onMenu   = onBack
                 )
             }
         }
     }
 }
 
-// ── Canvas drawing ─────────────────────────────────────────────────────────────
-
-private fun DrawScope.drawGame(state: GameState, screenW: Float, screenH: Float, density: Float) {
-    // Background grid
-    val gridColor = Color(0xFF1A1A4A).copy(alpha = 0.22f)
-    val cols = 7; val rows = 12
-    for (i in 0..cols) drawLine(gridColor, Offset(size.width / cols * i, 0f), Offset(size.width / cols * i, size.height), 1f)
-    for (i in 0..rows) drawLine(gridColor, Offset(0f, size.height / rows * i), Offset(size.width, size.height / rows * i), 1f)
-
-    // Walls (top, left, right)
-    val wallW = GameConstants.WALL
-    val wallColor = Primary
-    drawRect(wallColor, Offset(0f, 0f), Size(size.width, wallW))
-    drawRect(wallColor, Offset(0f, 0f), Size(wallW, size.height))
-    drawRect(wallColor, Offset(size.width - wallW, 0f), Size(wallW, size.height))
-
-    // Eggs
-    for (egg in state.eggs) {
-        if (!egg.active) continue
-        drawRoundRect(
-            color        = egg.color.copy(alpha = 0.2f),
-            topLeft      = Offset(egg.x, egg.y),
-            size         = Size(egg.width, egg.height),
-            cornerRadius = CornerRadius(8f)
-        )
-        drawRoundRect(
-            color        = egg.color,
-            topLeft      = Offset(egg.x, egg.y),
-            size         = Size(egg.width, egg.height),
-            cornerRadius = CornerRadius(8f),
-            style        = Stroke(width = 1.5f)
-        )
-        // Shine streak
-        drawRoundRect(
-            color        = egg.color.copy(alpha = 0.5f),
-            topLeft      = Offset(egg.x + 4f, egg.y + 3f),
-            size         = Size(egg.width - 8f, 6f),
-            cornerRadius = CornerRadius(3f),
-            style        = Stroke(width = 1f)
-        )
-    }
-
-    // Particles
-    for (p in state.particles) {
-        drawCircle(
-            color  = p.color.copy(alpha = p.life),
-            radius = p.size / 2f,
-            center = Offset(p.x, p.y)
-        )
-    }
-
-    // Ball (with glow layers)
-    val ball = state.ball
-    drawCircle(BallColor.copy(alpha = 0.15f), ball.radius * 3f, Offset(ball.x, ball.y))
-    drawCircle(BallColor.copy(alpha = 0.35f), ball.radius * 1.8f, Offset(ball.x, ball.y))
-    drawCircle(BallColor, ball.radius, Offset(ball.x, ball.y))
-
-    // Paddle (with glow)
-    val paddle = state.paddle
-    drawRoundRect(
-        color        = PaddleColor.copy(alpha = 0.25f),
-        topLeft      = Offset(paddle.x - 4f, paddle.y - 4f),
-        size         = Size(paddle.width + 8f, paddle.height + 8f),
-        cornerRadius = CornerRadius((paddle.height + 8f) / 2f)
-    )
-    drawRoundRect(
-        color        = PaddleColor,
-        topLeft      = Offset(paddle.x, paddle.y),
-        size         = Size(paddle.width, paddle.height),
-        cornerRadius = CornerRadius(paddle.height / 2f)
-    )
-}
-
-// ── Game Over Overlay ──────────────────────────────────────────────────────────
+// ── Sub-composables ───────────────────────────────────────────────────────────
 
 @Composable
-private fun GameOverOverlay(
+fun HUD(state: GameState, scoreScale: Float) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment     = Alignment.CenterVertically
+    ) {
+        Column {
+            Text("WAVE", fontSize = 9.sp, color = TextDim, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+            Text("${state.wave + 1}", fontSize = 20.sp, color = Primary, fontWeight = FontWeight.Bold)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text     = "${state.score}",
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Bold,
+                color    = TextPrimary,
+                modifier = Modifier.graphicsLayer { scaleX = scoreScale; scaleY = scoreScale }
+            )
+            // Wide paddle timer bar
+            if (state.widePaddleTimer > 0f) {
+                val progress = (state.widePaddleTimer / WIDE_PADDLE_DURATION).coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .width((60 * progress).dp)
+                        .height(3.dp)
+                        .background(DropColorWidePaddle)
+                )
+            }
+            // Slow ball timer bar
+            if (state.slowBallTimer > 0f) {
+                val progress = (state.slowBallTimer / SLOW_BALL_DURATION).coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .width((60 * progress).dp)
+                        .height(3.dp)
+                        .background(DropColorSlowBall)
+                )
+            }
+            // Laser paddle timer bar
+            if (state.laserPaddleTimer > 0f) {
+                val progress = (state.laserPaddleTimer / LASER_PADDLE_DURATION).coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .width((60 * progress).dp)
+                        .height(3.dp)
+                        .background(DropColorLaser)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text("LIVES", fontSize = 9.sp, color = TextDim, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repeat(3) { i ->
+                    Text(
+                        text  = if (i < state.lives) "●" else "○",
+                        fontSize = 14.sp,
+                        color = if (i < state.lives) PaddleColor else TextDim.copy(alpha = 0.3f)
+                    )
+                }
+            }
+            // Multi-ball count
+            if (state.balls.size > 1) {
+                Text("×${state.balls.size}", fontSize = 11.sp, color = DropColorMultiBall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun LaunchPrompt(lives: Int, phase: GamePhase) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 160.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (lives < 3 && phase == GamePhase.READY) {
+                Text(
+                    "$lives ${if (lives == 1) "LIFE" else "LIVES"} REMAINING",
+                    fontSize = 12.sp, color = PaddleColor, letterSpacing = 2.sp, fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Text("TOUCH TO LAUNCH", fontSize = 14.sp, color = TextSecondary, letterSpacing = 4.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun WaveOverlay(waveNum: Int, alpha: Float) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+            "WAVE $waveNum",
+            fontSize   = 40.sp,
+            fontWeight = FontWeight.Bold,
+            color      = Accent.copy(alpha = alpha),
+            letterSpacing = 8.sp
+        )
+    }
+}
+
+@Composable
+fun GameOverOverlay(
     score: Int,
     wave: Int,
     newRecord: Boolean,
@@ -316,91 +410,22 @@ private fun GameOverOverlay(
     onScores: () -> Unit,
     onMenu: () -> Unit
 ) {
-    val animScale = remember { Animatable(0.8f) }
-    val animAlpha = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        launch { animAlpha.animateTo(1f, tween(300)) }
-        launch { animScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Background.copy(alpha = 0.9f)),
+            .background(Color.Black.copy(alpha = 0.85f)),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .graphicsLayer { scaleX = animScale.value; scaleY = animScale.value; alpha = animAlpha.value }
-        ) {
-            Text("GAME OVER", fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = 8.sp, color = TextPrimary)
-
-            if (newRecord) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Gold),
-                    color  = Color.Transparent
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("★", color = Gold, fontSize = 12.sp)
-                        Text("NEW RECORD", color = Gold, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Text(
-                text     = "$score",
-                fontSize = 80.sp,
-                fontWeight = FontWeight.Bold,
-                color    = Accent,
-                letterSpacing = 2.sp
-            )
-            Text("POINTS", fontSize = 12.sp, color = TextSecondary, letterSpacing = 4.sp, fontWeight = FontWeight.Bold)
-            Text("Reached wave $wave", fontSize = 13.sp, color = TextDim, letterSpacing = 2.sp)
-
-            Spacer(Modifier.height(24.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Play again
-                Button(
-                    onClick = onReplay,
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("PLAY AGAIN", color = Background, fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp, letterSpacing = 2.sp,
-                        modifier = Modifier.padding(vertical = 4.dp))
-                }
-                // Scores
-                OutlinedButton(
-                    onClick = onScores,
-                    shape = RoundedCornerShape(6.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Primary),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("SCORES", color = Primary, fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp, letterSpacing = 2.sp,
-                        modifier = Modifier.padding(vertical = 4.dp))
-                }
-                // Menu icon
-                OutlinedButton(
-                    onClick = onMenu,
-                    shape = RoundedCornerShape(6.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Border),
-                    modifier = Modifier.width(52.dp)
-                ) {
-                    Text("⌂", color = TextSecondary, fontSize = 18.sp)
-                }
-            }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("GAME OVER", fontSize = 48.sp, color = Color.Red, fontWeight = FontWeight.ExtraBold)
+            if (newRecord) Text("NEW RECORD!", fontSize = 20.sp, color = Color.Yellow)
+            Spacer(Modifier.height(16.dp))
+            Text("SCORE: $score", fontSize = 24.sp, color = Color.White)
+            Text("WAVE: $wave",   fontSize = 18.sp, color = Color.Gray)
+            Spacer(Modifier.height(32.dp))
+            Button(onClick = onReplay)           { Text("PLAY AGAIN") }
+            TextButton(onClick = onScores)       { Text("HIGH SCORES",  color = Color.White) }
+            TextButton(onClick = onMenu)         { Text("MAIN MENU",    color = Color.Gray) }
         }
     }
 }
